@@ -16,6 +16,8 @@ import { useUpdaterStore } from '../stores/updater'
 const updater = useUpdaterStore()
 const connStore = useConnectionStore()
 const dialogRef = ref<HTMLDialogElement | null>(null)
+const FALLBACK_RELEASE_URL = 'https://github.com/qianxiaer/lite-db-studio/releases'
+const effectiveReleaseUrl = computed(() => updater.info?.releaseUrl || FALLBACK_RELEASE_URL)
 
 watch(
   () => updater.dialogOpen,
@@ -76,8 +78,7 @@ const progressDetailText = computed(() => {
 })
 
 async function copyReleaseUrl() {
-  const url = updater.info?.releaseUrl
-  if (!url) return
+  const url = effectiveReleaseUrl.value
   try {
     await navigator.clipboard.writeText(url)
     connStore.notify('success', '已复制 Release 页面链接')
@@ -256,7 +257,7 @@ async function copyReleaseUrl() {
           </button>
 
           <button
-            v-if="updater.info?.releaseUrl"
+            v-if="updater.info?.releaseUrl || updater.error"
             type="button"
             class="btn btn-sm"
             :disabled="updater.updating"

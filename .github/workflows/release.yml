@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -104,10 +106,43 @@ jobs:
           }
           $sumContent = ($lines -join "`n") + "`n"
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir).Path 'SHA256SUMS.txt'), $sumContent, $utf8NoBom)
+          $resolvedOut = (Resolve-Path $outDir).Path
+          [System.IO.File]::WriteAllText((Join-Path $resolvedOut 'SHA256SUMS.txt'), $sumContent, $utf8NoBom)
+
+          $tag = "v$ver"
+          $repoSlug = '${{ github.repository }}'
+          $prevTag = (git tag -l 'v*' --sort=-v:refname | Where-Object { $_ -ne $tag } | Select-Object -First 1)
+          if ($prevTag) {
+            $logLines = git log "$prevTag..HEAD" --no-merges --pretty=format:"- %s" 2>$null
+          } else {
+            $logLines = git log -n 10 --no-merges --pretty=format:"- %s" 2>$null
+          }
+          $releaseNotes = if ($logLines) { ($logLines -join "`n") } else { "" }
+
+          $manifestAssets = @()
+          foreach ($name in @($portableName, $setupName, 'SHA256SUMS.txt')) {
+            $fileItem = Get-Item -LiteralPath (Join-Path $resolvedOut $name)
+            $manifestAssets += [ordered]@{
+              name = $name
+              size = [int64]$fileItem.Length
+              browserDownloadUrl = "https://github.com/$repoSlug/releases/download/$tag/$name"
+            }
+          }
+          $manifestObj = [ordered]@{
+            version = $ver
+            tagName = $tag
+            releaseName = "LiteDB Studio $tag"
+            releaseNotes = $releaseNotes
+            publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            releaseUrl = "https://github.com/$repoSlug/releases/tag/$tag"
+            assets = $manifestAssets
+          }
+          $manifestJson = ($manifestObj | ConvertTo-Json -Depth 6) + "`n"
+          [System.IO.File]::WriteAllText((Join-Path $resolvedOut 'latest.json'), $manifestJson, $utf8NoBom)
 
           Get-ChildItem -LiteralPath $outDir | Select-Object Name, Length
           Get-Content -LiteralPath (Join-Path $outDir 'SHA256SUMS.txt')
+          Get-Content -LiteralPath (Join-Path $outDir 'latest.json')
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -119,3 +154,4 @@ jobs:
             release-assets/lite-db-studio-v${{ steps.version.outputs.version }}-windows-x64-portable.exe
             release-assets/lite-db-studio-v${{ steps.version.outputs.version }}-windows-x64-setup.exe
             release-assets/SHA256SUMS.txt
+            release-assets/latest.json

@@ -19,6 +19,14 @@ const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/qianxiaer/lite-db-studio/releases/latest";
 const TAG_RELEASE_API_PREFIX: &str =
     "https://api.github.com/repos/qianxiaer/lite-db-studio/releases/tags/";
+const LATEST_MANIFEST_URL: &str =
+    "https://github.com/qianxiaer/lite-db-studio/releases/latest/download/latest.json";
+const TAG_DOWNLOAD_PREFIX: &str =
+    "https://github.com/qianxiaer/lite-db-studio/releases/download/";
+const LATEST_WEB_URL: &str =
+    "https://github.com/qianxiaer/lite-db-studio/releases/latest";
+const TAG_WEB_PREFIX: &str =
+    "https://github.com/qianxiaer/lite-db-studio/releases/tag/";
 const CHECKSUM_FILE_NAME: &str = "SHA256SUMS.txt";
 pub const UPDATE_PROGRESS_EVENT: &str = "update-progress";
 const INTERNAL_INSTALLER_FLAG: &str = "--internal-run-installer";
@@ -122,6 +130,68 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseManifest {
+    version: String,
+    #[serde(default)]
+    tag_name: Option<String>,
+    #[serde(default)]
+    release_name: Option<String>,
+    #[serde(default)]
+    release_notes: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    release_url: Option<String>,
+    #[serde(default)]
+    assets: Vec<ManifestAsset>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestAsset {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    browser_download_url: String,
+}
+
+impl ReleaseManifest {
+    fn into_release(self) -> GithubRelease {
+        let clean_ver = self.version.trim().trim_start_matches(['v', 'V']);
+        let tag_name = self
+            .tag_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("v{clean_ver}"));
+        let release_url = self
+            .release_url
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("{TAG_WEB_PREFIX}{tag_name}"));
+
+        GithubRelease {
+            tag_name: tag_name.clone(),
+            name: self.release_name.or(Some(format!("LiteDB Studio {tag_name}"))),
+            body: self.release_notes,
+            published_at: self.published_at,
+            html_url: release_url,
+            draft: false,
+            prerelease: false,
+            assets: self
+                .assets
+                .into_iter()
+                .map(|a| GithubAsset {
+                    name: a.name,
+                    size: a.size,
+                    browser_download_url: a.browser_download_url,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// 识别当前应用运行模式：同目录存在 uninstall.exe 则为 NSIS 安装版，否则为单文件便携版
 pub fn detect_install_mode(current_exe: &Path) -> InstallMode {
     let is_installer = current_exe
@@ -189,30 +259,56 @@ fn select_release_assets(
     (target_asset, checksum_asset)
 }
 
-/// 解析 SHA256SUMS.txt 中指定文件对应的 64 位十六进制摘要
-pub fn parse_sha256_for_file(content: &str, target_filename: &str) -> Option<String> {
+/// 解析 SHA256SUMS.txt 中全部合法的 (文件名, 64位小写SHA256) 条目
+pub fn parse_all_sha256_entries(content: &str) -> Vec<(String, String)> {
     let cleaned = content.trim_start_matches('\u{feff}');
+    let mut entries = Vec::new();
     for raw_line in cleaned.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let mut parts = line.splitn(2, char::is_whitespace);
-        let hash_part = parts.next()?.trim();
-        let file_part = parts.next()?.trim().trim_start_matches('*').trim();
+        let Some(hash_part) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some(file_part) = parts.next().map(|s| s.trim().trim_start_matches('*').trim()) else {
+            continue;
+        };
         let file_basename = Path::new(file_part)
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or(file_part);
+            .unwrap_or(file_part)
+            .trim();
 
-        if file_basename.eq_ignore_ascii_case(target_filename)
+        if !file_basename.is_empty()
             && hash_part.len() == 64
             && hash_part.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            return Some(hash_part.to_ascii_lowercase());
+            entries.push((file_basename.to_string(), hash_part.to_ascii_lowercase()));
         }
     }
-    None
+    entries
+}
+
+/// 解析 SHA256SUMS.txt 中指定文件对应的 64 位十六进制摘要
+pub fn parse_sha256_for_file(content: &str, target_filename: &str) -> Option<String> {
+    parse_all_sha256_entries(content)
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(target_filename))
+        .map(|(_, hash)| hash)
+}
+
+/// 从 GitHub /releases/latest 重定向 Location 提取 tag 名称
+pub fn extract_tag_from_location(location: &str) -> Option<String> {
+    let trimmed = location.trim().split(['?', '#']).next()?.trim_end_matches('/');
+    let (_, after) = trimmed.rsplit_once("/releases/tag/")?;
+    let tag = after.trim().trim_matches('/');
+    if tag.is_empty() || tag.contains('/') {
+        None
+    } else {
+        Some(tag.to_string())
+    }
 }
 
 /// 在可执行文件路径末尾追加后缀（如 .old / .new），保留版本号中的小数点
@@ -226,25 +322,195 @@ fn update_temp_dir() -> PathBuf {
     std::env::temp_dir().join("lite-db-studio-update")
 }
 
+fn normalize_tag_arg(raw: &str) -> String {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    format!("v{clean}")
+}
+
+fn app_user_agent() -> String {
+    format!(
+        "LiteDB-Studio/{} (+https://github.com/{}/{})",
+        env!("CARGO_PKG_VERSION"),
+        GITHUB_OWNER,
+        GITHUB_REPO
+    )
+}
+
 fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent(format!(
-            "LiteDB-Studio/{} (+https://github.com/{}/{})",
-            env!("CARGO_PKG_VERSION"),
-            GITHUB_OWNER,
-            GITHUB_REPO
-        ))
+        .user_agent(app_user_agent())
         .build()
         .context("初始化网络请求客户端失败")
 }
 
-async fn fetch_release(client: &reqwest::Client, target_version: Option<&str>) -> Result<Option<GithubRelease>> {
+fn build_no_redirect_client(timeout_secs: u64) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(app_user_agent())
+        .build()
+        .context("初始化重定向探测客户端失败")
+}
+
+/// 通道 1（零 API 限流）：直接读取 Release 附带的 latest.json 清单
+async fn fetch_release_via_manifest(
+    client: &reqwest::Client,
+    target_version: Option<&str>,
+) -> Result<Option<GithubRelease>> {
     let url = match target_version {
         Some(ver) if !ver.trim().is_empty() => {
-            let v = ver.trim().trim_start_matches(['v', 'V']);
-            format!("{TAG_RELEASE_API_PREFIX}v{v}")
+            format!("{TAG_DOWNLOAD_PREFIX}{}/latest.json", normalize_tag_arg(ver))
+        }
+        _ => LATEST_MANIFEST_URL.to_string(),
+    };
+
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .context("连接 GitHub Release 清单失败")?;
+
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+
+    let manifest: ReleaseManifest = resp.json().await.context("解析 latest.json 清单失败")?;
+    Ok(Some(manifest.into_release()))
+}
+
+/// 通道 2（零 API 限流，兼容未附带 latest.json 的旧版 Release）：通过 /releases/latest 302 跳转 + SHA256SUMS.txt 还原资产
+async fn fetch_release_via_web_fallback(
+    client: &reqwest::Client,
+    target_version: Option<&str>,
+    install_mode: InstallMode,
+) -> Result<Option<GithubRelease>> {
+    let tag = match target_version {
+        Some(ver) if !ver.trim().is_empty() => normalize_tag_arg(ver),
+        _ => {
+            let no_redir = build_no_redirect_client(15)?;
+            let resp = no_redir
+                .get(LATEST_WEB_URL)
+                .send()
+                .await
+                .context("访问 GitHub Releases 页面失败，请检查网络或代理设置")?;
+
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !resp.status().is_redirection() {
+                return Ok(None);
+            }
+            let Some(location) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                return Ok(None);
+            };
+            let Some(tag) = extract_tag_from_location(location) else {
+                return Ok(None);
+            };
+            tag
+        }
+    };
+
+    let checksum_url = format!("{TAG_DOWNLOAD_PREFIX}{tag}/{CHECKSUM_FILE_NAME}");
+    let sum_resp = client
+        .get(&checksum_url)
+        .send()
+        .await
+        .context("读取 Release 校验清单失败")?;
+    if !sum_resp.status().is_success() {
+        return Ok(None);
+    }
+
+    let sum_text = sum_resp
+        .text()
+        .await
+        .context("解析 SHA256SUMS.txt 失败")?;
+    let entries = parse_all_sha256_entries(&sum_text);
+    if entries.is_empty() {
+        return Ok(None);
+    }
+
+    let mut assets: Vec<GithubAsset> = entries
+        .into_iter()
+        .map(|(name, _)| GithubAsset {
+            browser_download_url: format!("{TAG_DOWNLOAD_PREFIX}{tag}/{name}"),
+            name,
+            size: 0,
+        })
+        .collect();
+    assets.push(GithubAsset {
+        name: CHECKSUM_FILE_NAME.to_string(),
+        size: 0,
+        browser_download_url: checksum_url,
+    });
+
+    if let (Some(matched), _) = select_release_assets(&assets, install_mode) {
+        let matched_name = matched.name.clone();
+        let matched_url = matched.browser_download_url.clone();
+        if let Ok(head_client) = build_http_client(6) {
+            if let Ok(head_resp) = head_client.head(&matched_url).send().await {
+                if head_resp.status().is_success() {
+                    if let Some(len) = head_resp.content_length() {
+                        if let Some(item) = assets.iter_mut().find(|a| a.name == matched_name) {
+                            item.size = len;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 尽量通过短超时 API 补充发布说明，若遇 403/429 限流或超时直接静默忽略
+    let mut release_name = Some(format!("LiteDB Studio {tag}"));
+    let mut release_notes = None;
+    let mut published_at = None;
+    if let Ok(Some(api_rel)) = fetch_release_via_api_best_effort(&tag).await {
+        release_name = api_rel.name.or(release_name);
+        release_notes = api_rel.body;
+        published_at = api_rel.published_at;
+    }
+
+    Ok(Some(GithubRelease {
+        tag_name: tag.clone(),
+        name: release_name,
+        body: release_notes,
+        published_at,
+        html_url: format!("{TAG_WEB_PREFIX}{tag}"),
+        draft: false,
+        prerelease: false,
+        assets,
+    }))
+}
+
+async fn fetch_release_via_api_best_effort(tag: &str) -> Result<Option<GithubRelease>> {
+    let short_client = build_http_client(4)?;
+    let url = format!("{TAG_RELEASE_API_PREFIX}{tag}");
+    let resp = short_client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let rel: GithubRelease = resp.json().await?;
+    if rel.draft || rel.prerelease {
+        Ok(None)
+    } else {
+        Ok(Some(rel))
+    }
+}
+
+/// 通道 3：最后兜底走 GitHub REST API
+async fn fetch_release_via_api(
+    client: &reqwest::Client,
+    target_version: Option<&str>,
+) -> Result<Option<GithubRelease>> {
+    let url = match target_version {
+        Some(ver) if !ver.trim().is_empty() => {
+            format!("{TAG_RELEASE_API_PREFIX}{}", normalize_tag_arg(ver))
         }
         _ => LATEST_RELEASE_API.to_string(),
     };
@@ -284,6 +550,26 @@ async fn fetch_release(client: &reqwest::Client, target_version: Option<&str>) -
     Ok(Some(release))
 }
 
+async fn fetch_release(
+    client: &reqwest::Client,
+    target_version: Option<&str>,
+    install_mode: InstallMode,
+) -> Result<Option<GithubRelease>> {
+    if let Ok(Some(release)) = fetch_release_via_manifest(client, target_version).await {
+        return Ok(Some(release));
+    }
+    match fetch_release_via_web_fallback(client, target_version, install_mode).await {
+        Ok(Some(release)) => return Ok(Some(release)),
+        Ok(None) => return Ok(None),
+        Err(web_err) => {
+            if let Ok(res) = fetch_release_via_api(client, target_version).await {
+                return Ok(res);
+            }
+            Err(web_err)
+        }
+    }
+}
+
 fn emit_progress(
     app: &AppHandle,
     stage: &str,
@@ -320,7 +606,7 @@ pub async fn check_for_update() -> Result<UpdateCheckResult> {
     let install_mode = detect_install_mode(&current_exe);
 
     let client = build_http_client(30)?;
-    let Some(release) = fetch_release(&client, None).await? else {
+    let Some(release) = fetch_release(&client, None, install_mode).await? else {
         return Ok(UpdateCheckResult {
             current_version: current_version_str.clone(),
             latest_version: current_version_str,
@@ -379,7 +665,7 @@ pub async fn check_for_update() -> Result<UpdateCheckResult> {
         release_url: release.html_url,
         install_mode,
         asset_name: target_asset.map(|a| a.name.clone()),
-        asset_size: target_asset.map(|a| a.size),
+        asset_size: target_asset.and_then(|a| if a.size > 0 { Some(a.size) } else { None }),
         asset_download_url: target_asset.map(|a| a.browser_download_url.clone()),
         checksum_url: checksum_asset.map(|a| a.browser_download_url.clone()),
         can_auto_update,
@@ -406,7 +692,7 @@ pub async fn download_and_apply_update(
     emit_progress(app, "checking", 0, None, "正在确认最新版本信息...");
 
     let meta_client = build_http_client(30)?;
-    let release = fetch_release(&meta_client, target_version.as_deref())
+    let release = fetch_release(&meta_client, target_version.as_deref(), install_mode)
         .await?
         .ok_or_else(|| anyhow!("未找到可用的更新版本"))?;
 
@@ -426,11 +712,17 @@ pub async fn download_and_apply_update(
     validate_github_download_url(&checksum_asset.browser_download_url)?;
     validate_github_download_url(&target_asset.browser_download_url)?;
 
+    let declared_size = if target_asset.size > 0 {
+        Some(target_asset.size)
+    } else {
+        None
+    };
+
     emit_progress(
         app,
         "checking",
         0,
-        Some(target_asset.size),
+        declared_size,
         "正在获取 SHA256 完整性校验摘要...",
     );
 
@@ -462,7 +754,7 @@ pub async fn download_and_apply_update(
         .error_for_status()
         .context("下载更新包返回异常状态码")?;
 
-    let total_bytes = resp.content_length().or(Some(target_asset.size));
+    let total_bytes = resp.content_length().or(declared_size);
     emit_progress(
         app,
         "downloading",
@@ -805,5 +1097,59 @@ mod tests {
             exe_with_suffix(&p, ".old"),
             PathBuf::from(r"C:\apps\lite-db-studio-v0.2.0-windows-x64-portable.exe.old")
         );
+    }
+
+    #[test]
+    fn extract_tag_from_redirect_location_works() {
+        assert_eq!(
+            extract_tag_from_location("https://github.com/qianxiaer/lite-db-studio/releases/tag/v0.2.1"),
+            Some("v0.2.1".to_string())
+        );
+        assert_eq!(
+            extract_tag_from_location("/qianxiaer/lite-db-studio/releases/tag/v0.2.0?utm=1#top"),
+            Some("v0.2.0".to_string())
+        );
+        assert_eq!(
+            extract_tag_from_location("https://github.com/qianxiaer/lite-db-studio/releases"),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_all_sha256_entries_extracts_assets() {
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        let txt = format!(
+            "\u{feff}{h1}  lite-db-studio-v0.2.0-windows-x64-portable.exe\n{h2} *lite-db-studio-v0.2.0-windows-x64-setup.exe\ninvalid-line\n"
+        );
+        let parsed = parse_all_sha256_entries(&txt);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "lite-db-studio-v0.2.0-windows-x64-portable.exe");
+        assert_eq!(parsed[1].0, "lite-db-studio-v0.2.0-windows-x64-setup.exe");
+    }
+
+    #[test]
+    fn parse_release_manifest_converts_to_release() {
+        let json = r#"{
+            "version": "0.2.1",
+            "releaseNotes": "- fix rate limit",
+            "publishedAt": "2026-12-29T09:40:00Z",
+            "assets": [
+                {
+                    "name": "lite-db-studio-v0.2.1-windows-x64-portable.exe",
+                    "size": 12345,
+                    "browserDownloadUrl": "https://github.com/qianxiaer/lite-db-studio/releases/download/v0.2.1/lite-db-studio-v0.2.1-windows-x64-portable.exe"
+                }
+            ]
+        }"#;
+        let manifest: ReleaseManifest = serde_json::from_str(json).unwrap();
+        let release = manifest.into_release();
+        assert_eq!(release.tag_name, "v0.2.1");
+        assert_eq!(
+            release.html_url,
+            "https://github.com/qianxiaer/lite-db-studio/releases/tag/v0.2.1"
+        );
+        assert_eq!(release.assets.len(), 1);
+        assert_eq!(release.assets[0].size, 12345);
     }
 }
