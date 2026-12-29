@@ -5,6 +5,9 @@ mod pool;
 mod redis_ops;
 mod safety;
 mod storage;
+mod updater;
+
+pub use updater::maybe_run_internal_updater;
 
 use models::{
     ConnectionDto, ConnectionInput, ConnectionOrderEntry, DbType, HistoryItem, MysqlLockSnapshot,
@@ -14,7 +17,8 @@ use models::{
 use pool::AppState;
 use std::collections::HashMap;
 use storage::Storage;
-use tauri::State;
+use tauri::{AppHandle, State};
+use updater::{UpdateApplyResult, UpdateCheckResult, UpdaterState};
 
 fn err_str(e: anyhow::Error) -> String {
     format!("{e:#}")
@@ -425,14 +429,32 @@ async fn clear_history(state: State<'_, AppState>) -> Result<(), String> {
     state.storage.clear_history().map_err(err_str)
 }
 
+#[tauri::command]
+async fn check_for_update() -> Result<UpdateCheckResult, String> {
+    updater::check_for_update().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn download_and_apply_update(
+    app: AppHandle,
+    state: State<'_, UpdaterState>,
+    target_version: Option<String>,
+) -> Result<UpdateApplyResult, String> {
+    updater::download_and_apply_update(&app, &state, target_version)
+        .await
+        .map_err(err_str)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    updater::spawn_startup_cleanup();
     let storage = Storage::init_default().expect("初始化本地配置存储失败");
     let app_state = AppState::new(storage);
 
     tauri::Builder::default()
         .manage(app_state)
+        .manage(UpdaterState::default())
         .invoke_handler(tauri::generate_handler![
             list_connections,
             save_connection,
@@ -465,6 +487,8 @@ pub fn run() {
             execute_redis_command,
             list_history,
             clear_history,
+            check_for_update,
+            download_and_apply_update,
         ])
         .run(tauri::generate_context!())
         .expect("启动 LiteDB Studio 失败");

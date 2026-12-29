@@ -1,6 +1,6 @@
 [package]
 name = "lite-db-studio"
-version = "0.1.0"
+version = "0.2.0"
 description = "Lightweight MySQL & Redis desktop client"
 authors = ["LiteDB Studio"]
 edition = "2021"
@@ -31,6 +31,9 @@ anyhow = "1"
 urlencoding = "2"
 futures-util = { version = "0.3", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream", "system-proxy", "http2"] }
+sha2 = "0.10"
+semver = "1"
 
 [profile.release]
 lto = "thin"

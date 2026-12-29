@@ -15,6 +15,7 @@
   - 命令控制台（RedisConsoleView），默认 DB 可在连接中配置（0–15）
 - **多标签工作区**：连接与查询以标签页组织，支持切换与关闭。
 - **安全护栏**：危险操作二次确认（ConfirmDialog），后端含 SQL / 命令安全校验模块。
+- **自动更新**：内置 GitHub Releases 检查更新与一键重启更新（自动识别单文件便携版 / NSIS 安装版，SHA256 校验后无黑框替换重启）。
 
 ## 技术栈
 
@@ -37,18 +38,18 @@ pnpm exec tauri dev
 pnpm run typecheck
 pnpm run build
 
-# 构建 Release 可执行文件（--no-bundle 只出 exe、不打安装包）
-pnpm exec tauri build --no-bundle
+# 构建 Release 可执行文件与 NSIS 安装包
+pnpm exec tauri build --bundles nsis
 ```
 
-产物位于 `src-tauri/target/release/lite-db-studio.exe`。
+便携版主程序位于 `src-tauri/target/release/lite-db-studio.exe`，NSIS 安装包位于 `src-tauri/target/release/bundle/nsis/`。
 
 ## 目录结构
 
 ```text
 src/                  前端（Vue 3）
   components/         界面组件（mysql/、redis/ 为两类工作台视图）
-  stores/             Pinia 状态（连接、工作区标签）
+  stores/             Pinia 状态（连接、工作区标签、自动更新）
   api/                与 Rust 后端的桥接调用
 src-tauri/            Rust 后端（Tauri 2）
   src/mysql_ops.rs    MySQL 操作
@@ -57,8 +58,14 @@ src-tauri/            Rust 后端（Tauri 2）
   src/crypto.rs       连接信息加密
   src/storage.rs      本地存储
   src/safety.rs       安全校验
+  src/updater.rs      GitHub Releases 检查更新与一键重启更新
+.github/workflows/    GitHub Actions 云端双产物自动发版流水线
 ```
 
-## 迁移说明（2026-12-28）
+## 云端自动发版
 
-本仓库由自建 Gitea 迁移至 GitHub，仅迁移了文本文件快照，**二进制图标（`src-tauri/icons/` 下的 png/ico）尚未补齐**，补齐前 Tauri 打包会因缺图标失败。原 git 历史保留在 Gitea 备份中。
+推送 `v*` 版本 Tag（与 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 版本号保持一致）后，GitHub Actions（`.github/workflows/release.yml`）会自动构建并上传以下资产至 GitHub Release：
+
+- `lite-db-studio-vX.Y.Z-windows-x64-portable.exe`（Windows 单文件便携版）
+- `lite-db-studio-vX.Y.Z-windows-x64-setup.exe`（Windows NSIS 安装包）
+- `SHA256SUMS.txt`（完整性校验摘要）

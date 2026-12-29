@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   Plus,
   ShieldCheck,
@@ -16,6 +16,7 @@ import ConnectionDialog from './components/ConnectionDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import ContextMenu from './components/ContextMenu.vue'
 import HistoryDialog from './components/HistoryDialog.vue'
+import UpdateDialog from './components/UpdateDialog.vue'
 import ToastContainer from './components/ToastContainer.vue'
 import MysqlDatabaseView from './components/mysql/MysqlDatabaseView.vue'
 import MysqlTableView from './components/mysql/MysqlTableView.vue'
@@ -26,14 +27,17 @@ import MysqlLocksView from './components/mysql/MysqlLocksView.vue'
 import RedisBrowserView from './components/redis/RedisBrowserView.vue'
 import RedisConsoleView from './components/redis/RedisConsoleView.vue'
 import { useConnectionStore } from './stores/connections'
+import { useUpdaterStore } from './stores/updater'
 import { useWorkspaceStore } from './stores/workspace'
 import type { ConnectionDto } from './types/db'
 
 const connStore = useConnectionStore()
 const wsStore = useWorkspaceStore()
+const updaterStore = useUpdaterStore()
 
 const connDialogOpen = ref(false)
 const editingConn = ref<ConnectionDto | null>(null)
+let silentUpdateTimer: ReturnType<typeof setTimeout> | null = null
 
 function openCreateConn() {
   editingConn.value = null
@@ -48,6 +52,17 @@ function openEditConn(conn: ConnectionDto) {
 onMounted(() => {
   wsStore.initTheme()
   connStore.loadConnections()
+  silentUpdateTimer = setTimeout(() => {
+    updaterStore.checkUpdate({ silent: true })
+  }, 2500)
+})
+
+onBeforeUnmount(() => {
+  if (silentUpdateTimer) {
+    clearTimeout(silentUpdateTimer)
+    silentUpdateTimer = null
+  }
+  updaterStore.disposeListener()
 })
 </script>
 
@@ -151,6 +166,7 @@ onMounted(() => {
     <ConfirmDialog />
     <ContextMenu />
     <HistoryDialog />
+    <UpdateDialog />
     <ToastContainer />
   </div>
 </template>

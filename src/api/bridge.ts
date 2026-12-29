@@ -15,6 +15,8 @@ import type {
   RedisScanResult,
   TableStructure,
   TestConnectionResult,
+  UpdateApplyResult,
+  UpdateCheckResult,
 } from '../types/db'
 
 export function isTauriRuntime(): boolean {
@@ -163,4 +165,8 @@ export const api = {
   listHistory: (connectionId?: string) =>
     call<HistoryItem[]>('list_history', { connectionId }),
   clearHistory: () => call<void>('clear_history'),
+
+  checkForUpdate: () => call<UpdateCheckResult>('check_for_update'),
+  downloadAndApplyUpdate: (targetVersion?: string) =>
+    call<UpdateApplyResult>('download_and_apply_update', { targetVersion }),
 }

@@ -1,7 +1,11 @@
-# 构建与打包规则
+# 构建与发版规则
 
-- 本项目为非 Git 管理的 Tauri 桌面客户端，用户直接运行 `src-tauri\target\release\lite-db-studio.exe`。
-- 每次完成前端（`src/`）或 Rust 后端（`src-tauri/`）改动并通过校验（`pnpm run typecheck` / `pnpm run build` 等）后，**必须自动执行 Release 打包**以更新桌面端可执行文件：
-  1. 先精准检查并结束占用当前项目 `c:\Users\Administrator\Documents\antigravity\lite-db-studio\20261217_090500\src-tauri\target\release\lite-db-studio.exe` 的运行中进程（避免 Windows `os error 5` 文件覆盖锁死）；
-  2. 在项目根目录执行 `pnpm exec tauri build --no-bundle`（日志重定向至独立文件避免终端刷屏）；
-  3. 确认产物 `src-tauri\target\release\lite-db-studio.exe` 已更新，并在最终回复中给出产物绝对路径、`file://` URL 与更新时间。
+- 本项目已托管于 GitHub（`qianxiaer/lite-db-studio`），Windows 正式双产物（单文件便携版 + NSIS 安装包 + `SHA256SUMS.txt`）默认通过 `.github/workflows/release.yml` 在 **GitHub Actions 云端自动构建并发布 GitHub Release**。
+- 日常改动推送前，在本机仅执行低开销静态与单元测试校验：
+  1. `pnpm run typecheck`
+  2. `cargo check --manifest-path src-tauri/Cargo.toml`
+  3. `cargo test --manifest-path src-tauri/Cargo.toml`
+- 正式发版流程：
+  1. 同步更新 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 中的版本号；
+  2. 提交代码并推送 `main` 分支；
+  3. 创建并推送版本 Tag（如 `git tag -a v0.2.0 -m "Release v0.2.0" && git push origin v0.2.0`）触发云端自动打包发版。

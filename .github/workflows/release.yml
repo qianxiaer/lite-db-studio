@@ -1,0 +1,121 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Portable & NSIS Installer
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Verify version consistency
+        id: version
+        shell: pwsh
+        run: |
+          $pkg = (Get-Content -Raw 'package.json' | ConvertFrom-Json).version
+          $tauri = (Get-Content -Raw 'src-tauri/tauri.conf.json' | ConvertFrom-Json).version
+          $cargoToml = Get-Content -Raw 'src-tauri/Cargo.toml'
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $cargo = $Matches[1]
+          } else {
+            throw 'Cannot parse version from src-tauri/Cargo.toml'
+          }
+
+          Write-Host "package.json=$pkg, tauri.conf.json=$tauri, Cargo.toml=$cargo"
+          if ($pkg -ne $tauri -or $pkg -ne $cargo) {
+            throw "Version mismatch: package.json=$pkg, tauri.conf.json=$tauri, Cargo.toml=$cargo"
+          }
+
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $tagVer = '${{ github.ref_name }}'.TrimStart('v', 'V')
+            if ($tagVer -ne $pkg) {
+              throw "Tag version ($tagVer) does not match project version ($pkg)"
+            }
+          }
+
+          "version=$pkg" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck frontend
+        run: pnpm run typecheck
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri application & NSIS installer
+        run: pnpm exec tauri build --bundles nsis
+
+      - name: Collect release assets & compute SHA256SUMS
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.version.outputs.version }}'
+          $outDir = 'release-assets'
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          $portableSrc = 'src-tauri/target/release/lite-db-studio.exe'
+          if (-not (Test-Path $portableSrc)) {
+            throw "Missing portable executable: $portableSrc"
+          }
+          $portableName = "lite-db-studio-v$ver-windows-x64-portable.exe"
+          Copy-Item -LiteralPath $portableSrc -Destination (Join-Path $outDir $portableName) -Force
+
+          $nsisFile = Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $nsisFile) {
+            throw 'Missing NSIS installer under src-tauri/target/release/bundle/nsis'
+          }
+          $setupName = "lite-db-studio-v$ver-windows-x64-setup.exe"
+          Copy-Item -LiteralPath $nsisFile.FullName -Destination (Join-Path $outDir $setupName) -Force
+
+          $lines = @()
+          foreach ($name in @($portableName, $setupName)) {
+            $hash = (Get-FileHash -LiteralPath (Join-Path $outDir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$hash  $name"
+          }
+          $sumContent = ($lines -join "`n") + "`n"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir).Path 'SHA256SUMS.txt'), $sumContent, $utf8NoBom)
+
+          Get-ChildItem -LiteralPath $outDir | Select-Object Name, Length
+          Get-Content -LiteralPath (Join-Path $outDir 'SHA256SUMS.txt')
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: LiteDB Studio v${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          files: |
+            release-assets/lite-db-studio-v${{ steps.version.outputs.version }}-windows-x64-portable.exe
+            release-assets/lite-db-studio-v${{ steps.version.outputs.version }}-windows-x64-setup.exe
+            release-assets/SHA256SUMS.txt

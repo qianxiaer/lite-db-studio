@@ -14,14 +14,17 @@ import {
   Square,
   Copy,
   X,
+  ArrowUpCircle,
 } from '@lucide/vue'
 import { isTauriRuntime } from '../api/bridge'
 import { useConnectionStore } from '../stores/connections'
+import { useUpdaterStore } from '../stores/updater'
 import { useWorkspaceStore } from '../stores/workspace'
 import { ENV_LABELS, type EnvType } from '../types/db'
 
 const connStore = useConnectionStore()
 const wsStore = useWorkspaceStore()
+const updaterStore = useUpdaterStore()
 
 const inTauri = isTauriRuntime()
 const isMaximized = ref(false)
@@ -250,6 +253,28 @@ onBeforeUnmount(() => {
             />
           </button>
         </template>
+
+        <button
+          type="button"
+          class="btn btn-icon relative"
+          :title="
+            updaterStore.hasUpdate && updaterStore.info
+              ? `发现新版本 v${updaterStore.info.latestVersion}，点击查看更新`
+              : '检查更新'
+          "
+          aria-label="检查更新"
+          @click="updaterStore.openDialog(true)"
+        >
+          <ArrowUpCircle
+            class="w-3.5 h-3.5"
+            :class="updaterStore.hasUpdate ? 'text-[var(--brand)]' : ''"
+          />
+          <span
+            v-if="updaterStore.hasUpdate"
+            class="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--brand)]"
+            aria-hidden="true"
+          />
+        </button>
 
         <button
           type="button"

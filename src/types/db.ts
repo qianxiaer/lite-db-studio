@@ -264,3 +264,44 @@ export const ENV_SHORT_LABELS: Record<EnvType, string> = {
   dev: '开发',
   local: '本地',
 }
+
+export type InstallMode = 'portable' | 'installer'
+
+export interface UpdateCheckResult {
+  currentVersion: string
+  latestVersion: string
+  hasUpdate: boolean
+  releaseName: string
+  releaseNotes: string
+  publishedAt?: string | null
+  releaseUrl: string
+  installMode: InstallMode
+  assetName?: string | null
+  assetSize?: number | null
+  assetDownloadUrl?: string | null
+  checksumUrl?: string | null
+  canAutoUpdate: boolean
+  autoUpdateBlockedReason?: string | null
+}
+
+export type UpdateStage =
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'applying'
+  | 'restarting'
+  | 'error'
+
+export interface UpdateProgressEvent {
+  stage: UpdateStage
+  downloadedBytes: number
+  totalBytes?: number | null
+  percent?: number | null
+  message: string
+}
+
+export interface UpdateApplyResult {
+  version: string
+  installMode: InstallMode
+  restarting: boolean
+}
